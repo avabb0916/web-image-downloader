@@ -28,7 +28,14 @@ except ImportError:
     print("缺少依赖，请先运行: pip install playwright requests")
     sys.exit(1)
 
-# ── 配置 ──────────────────────────────────────────────────────────────────────
+# Chrome 用户数据目录（用于保持登录状态）
+# 如需登录后才能访问的页面，填写已登录的配置目录路径
+CHROME_USER_DATA = "/Users/eric/Library/Application Support/Google/Chrome/Default"
+# CHROME_USER_DATA = None  # 设为 None 则使用临时目录（不保留登录状态）
+
+# 自动检测标题 class（实验性功能）
+# 设为 True 时会自动分析页面中的标题 class）
+AUTO_DETECT_HEADINGS = False
 
 CHROME_PATHS = [
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -136,7 +143,7 @@ HEADINGS_ONLY_JS = """
             return text ? { level: parseInt(tag[1]), text } : null;
         }
         const cls = String(el.className || '');
-        const m = cls.match(/heading([1-4])-block/);
+        const m = cls.match(/(?:docx-)?heading([1-4])-block/);
         if (m) {
             const text = (el.innerText || '').trim();
             return text ? { level: parseInt(m[1]), text } : null;
@@ -175,7 +182,7 @@ FULL_COLLECT_JS = """
             return text ? { level: parseInt(tag[1]), text } : null;
         }
         const cls = String(el.className || '');
-        const m = cls.match(/heading([1-4])-block/);
+        const m = cls.match(/(?:docx-)?heading([1-4])-block/);
         if (m) {
             const text = (el.innerText || '').trim();
             return text ? { level: parseInt(m[1]), text } : null;
@@ -640,6 +647,56 @@ def get_page_title(page) -> str:
     return sanitize_name(title, max_len=60)
 
 
+# 自动检测页面中的标题 class（实验性）
+def detect_heading_classes(page) -> list[str]:
+    """扫描页面中可能的标题 class，返回正则模式列表"""
+    result = page.evaluate("""() => {
+        const candidates = [];
+        const keywords = ['heading', 'title', 'section', 'chapter', 'h1', 'h2', 'h3'];
+
+        // 扫描所有 div 和可能标记的元素的 class
+        const all = document.querySelectorAll('div, section, article, aside');
+        const counts = {};
+
+        for (const el of all) {
+            const cls = el.className || '';
+            if (!cls || typeof cls !== 'string') continue;
+
+            for (const kw of keywords) {
+                if (cls.includes(kw)) {
+                    // 提取可能的 heading pattern
+                    const match = cls.match(/([a-z]+-)?heading([0-9]+)-block/);
+                    if (match) {
+                        const base = match[0];
+                        counts[base] = (counts[base] || 0) + 1;
+                    }
+                    // 也尝试 title-block 等
+                    const match2 = cls.match(/([a-z]+-)?title([0-9]*)-block/);
+                    if (match2) {
+                        const base = match2[0];
+                        counts[base] = (counts[base] || 0) + 1;
+                    }
+                }
+            }
+        }
+
+        // 也检查已有的 ARIA role
+        const roleEls = document.querySelectorAll('[role="heading"]');
+        if (roleEls.length > 0) {
+            candidates.push('role=heading');
+        }
+
+        // 返回出现次数最多的 class
+        return Object.entries(counts)
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 10)
+            .map(x => x[0]);
+    }""")
+
+    log(f"  检测到标题 class: {result if result else '无（使用默认）'}")
+    return result
+
+
 def run(page_url: str, save_dir: Optional[str] = None, dry_run: bool = False):
     chrome_path = find_chrome()
     if not chrome_path:
@@ -656,19 +713,36 @@ def run(page_url: str, save_dir: Optional[str] = None, dry_run: bool = False):
     builder = TreeBuilder()
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(
-            executable_path=chrome_path,
-            headless=False,
-            args=["--disable-blink-features=AutomationControlled"],
-        )
-        context = browser.new_context(
-            user_agent=(
-                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
-            ),
-            viewport={"width": 1280, "height": 900},
-        )
-        page = context.new_page()
+        # 如设置了用户数据目录则复用，保持登录状态
+        if CHROME_USER_DATA:
+            log(f"  使用已有 Chrome 配置: {CHROME_USER_DATA}")
+            context = p.chromium.launch_persistent_context(
+                CHROME_USER_DATA,
+                executable_path=chrome_path,
+                headless=False,
+                args=["--disable-blink-features=AutomationControlled"],
+                user_agent=(
+                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+                ),
+                viewport={"width": 1280, "height": 900},
+            )
+            browser = context.browser
+            page = context.new_page()
+        else:
+            browser = p.chromium.launch(
+                executable_path=chrome_path,
+                headless=False,
+                args=["--disable-blink-features=AutomationControlled"],
+            )
+            context = browser.new_context(
+                user_agent=(
+                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+                ),
+                viewport={"width": 1280, "height": 900},
+            )
+            page = context.new_page()
 
         def on_response(resp):
             url = resp.url
