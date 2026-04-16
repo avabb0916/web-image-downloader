@@ -133,6 +133,49 @@ def safe_stem(url: str) -> str:
 
 # ── JS 片段 ───────────────────────────────────────────────────────────────────
 
+# 从 Element UI Tree 组件中提取目录结构
+EXTRACT_TREE_JS = """
+() => {
+    function extractTree(node, level = 0) {
+        const results = [];
+
+        // 获取当前节点的文本
+        const content = node.querySelector(':scope > .el-tree-node__content');
+        if (content) {
+            const textSpan = content.querySelector('.custom-tree-node span:last-child, span[data-v-57ebefe5]:last-child');
+            if (textSpan) {
+                const text = (textSpan.innerText || '').trim();
+                if (text && text.length < 100) {
+                    results.push({ level: level + 1, text });
+                }
+            }
+        }
+
+        // 递归子节点
+        const children = node.querySelector(':scope > .el-tree-node__children');
+        if (children) {
+            const childItems = children.querySelectorAll(':scope > div[role="treeitem"]');
+            for (const item of childItems) {
+                results.push(...extractTree(item, level + 1));
+            }
+        }
+
+        return results;
+    }
+
+    const tree = document.querySelector('.el-tree');
+    if (!tree) return [];
+
+    const topNodes = tree.querySelectorAll(':scope > div[role="treeitem"]');
+    let all = [];
+    for (const node of topNodes) {
+        all.push(...extractTree(node));
+    }
+
+    return all;
+}
+"""
+
 # 只采集标题（第一遍用，带垂直位置）
 HEADINGS_ONLY_JS = """
 () => {
@@ -761,6 +804,20 @@ def run(page_url: str, save_dir: Optional[str] = None, dry_run: bool = False):
             pass
         time.sleep(2)
         log("  页面初始加载完成")
+
+        # ── 提取目录树（优先从 el-tree 组件获取）────
+        try:
+            tree_data = page.evaluate(EXTRACT_TREE_JS)
+            if tree_data and len(tree_data) > 0:
+                log(f"  从 el-tree 提取到 {len(tree_data)} 个目录节点")
+                for item in tree_data:
+                    # 将 tree 节点转换为 heading 事件格式
+                    level = item.get("level", 1)
+                    text = item.get("text", "")
+                    if text:
+                        builder.feed_heading(level, text, 0)
+        except Exception as e:
+            logd(f"  el-tree 提取失败，使用 DOM 扫描: {e}")
 
         # ── 第一遍：建目录树 ──
         scroll_pass1_headings(page, builder)

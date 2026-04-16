@@ -135,6 +135,33 @@ const m = cls.match(/(?:docx-)?heading([1-4])-block/);
 - 减小 `SCROLL_STEP_PX` 让滚动更细粒度
 - 启用更多中间段扫描（在代码中已实现）
 
+### 4. 目录结构从 el-tree 组件提取失败
+
+**症状**：页面有完整目录，但只识别到 1-2 个标题
+
+**原因**：网页使用 Element UI / Ant Design 等 UI 框架的 Tree 组件渲染目录结构，而不是用 `<h1>`–`<h6>` 或自定义 heading class
+
+常见组件：
+- Element UI: `.el-tree`, `.el-tree-node`
+- Ant Design: `.ant-tree`, `.ant-tree-node`
+- 其他 UI 库可能有类似的树形组件
+
+**解决**：代码已内置 el-tree 提取功能，会自动尝试从 `.el-tree` 组件获取目录结构
+
+如果遇到其他 UI 框架的 tree 组件，可手动添加提取逻辑：
+
+```javascript
+// 在 downloader.py 中添加新的提取函数
+EXTRACT_TREE_JS = """
+() => {
+    // 根据目标网站的 tree 组件调整选择器
+    const tree = document.querySelector('.el-tree');
+    if (!tree) return [];
+    // ... 提取逻辑
+}
+"""
+```
+
 ---
 
 ## 调试模式：识别新网页的标题结构
@@ -205,3 +232,24 @@ heading-block: 3
 | 标题 class 变体 | 修改正则 `(?:docx-)?heading...` | 第一遍采集 0 个标题 |
 | 懒加载特别深 | 增加 `BOTTOM_WAIT`, 减小 `SCROLL_STEP_PX` | 底部图片丢失 |
 | 虚拟滚动 | 已内置中间段扫描 | 图片归到错误章节 |
+| UI 框架 Tree 组件 | 使用 el-tree 提取功能 | 目录只有 1-2 个节点 |
+
+---
+
+## 复盘：从 DOM 标题识别 → el-tree 提取
+
+### 问题
+第一次下载时，只识别到 2 个标题（`今天主要内容`、`胡喆骞：打造永不下班的龙虾分身`），而页面实际有完整的 21 个目录节点。
+
+### 根因
+这个网页的"目录"不是用传统 HTML 标题标签（`<h1>`-`<h6>`）实现的，而是使用 **Element UI 的 Tree 组件** (`.el-tree`) 单独渲染在页面侧边栏。这导致：
+1. 传统 DOM 扫描只找到页面正文中用 heading class 标记的少量标题
+2. 真正的完整目录在另一个独立的 UI 组件里
+
+### 解决
+添加了 `EXTRACT_TREE_JS` 函数，自动从 `.el-tree` 组件中提取目录结构，并在滚动采集前先构建目录树。
+
+### 学到的经验
+1. **不同的网站用不同的方式组织目录** - 不能假设只用 DOM 标题标签
+2. **优先提取结构化数据** - 当页面有 Tree/Outline 组件时，直接提取它比从 DOM 推断更准确
+3. **调试时先看 HTML 结构** - 用浏览器开发者工具检查页面是否有 `.el-tree` 等组件
